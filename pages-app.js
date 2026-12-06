@@ -328,8 +328,108 @@
         }
     }
 
+    function getBrowserNotificationStatus() {
+        if (!('Notification' in window)) {
+            return { supported: false, permission: 'unsupported', label: 'Tidak Didukung', badgeClass: 'bg-secondary' };
+        }
+        const p = Notification.permission;
+        if (p === 'granted') return { supported: true, permission: p, label: 'Aktif', badgeClass: 'bg-success' };
+        if (p === 'denied') return { supported: true, permission: p, label: 'Diblokir Browser', badgeClass: 'bg-danger' };
+        return { supported: true, permission: p, label: 'Belum Aktif', badgeClass: 'bg-warning text-dark' };
+    }
+
+    function getReminders(user) {
+        const db = getDB();
+        const userSchedules = db.schedules.filter(s => s.user_id === user.id);
+        const userTasks = db.tasks.filter(t => t.user_id === user.id);
+        const now = new Date();
+        const todayStr = toLocalDateStr(now);
+        const dayOfWeek = DAYS_ID[now.getDay()];
+
+        const todaySchedules = userSchedules
+            .filter(s => s.day_of_week === dayOfWeek || s.schedule_date === todayStr)
+            .sort((a, b) => a.start_time.localeCompare(b.start_time));
+        const stats = computeTaskStats(userTasks);
+
+        const reminders = [];
+        if (todaySchedules.length > 0) {
+            reminders.push({
+                key: `sched_${todayStr}_${todaySchedules.length}`,
+                type: 'info',
+                icon: 'bi-info-circle-fill',
+                title: 'Jadwal Kuliah Hari Ini',
+                message: `Kamu memiliki ${todaySchedules.length} perkuliahan hari ini (${dayOfWeek}). Jangan lupa persiapkan materi!`,
+                link: '#schedules'
+            });
+        }
+        if (stats.due_soon > 0) {
+            reminders.push({
+                key: `due_${todayStr}_${stats.due_soon}`,
+                type: 'warning',
+                icon: 'bi-bell-fill',
+                title: 'Tenggat Waktu Mendekati!',
+                message: `Ada ${stats.due_soon} tugas yang harus diselesaikan dalam waktu kurang dari 48 jam.`,
+                link: '#tasks'
+            });
+        }
+        if (stats.overdue > 0) {
+            reminders.push({
+                key: `over_${todayStr}_${stats.overdue}`,
+                type: 'danger',
+                icon: 'bi-exclamation-diamond-fill',
+                title: 'Tugas Terlambat!',
+                message: `Terdapat ${stats.overdue} tugas yang telah melewati tenggat waktu (deadline).`,
+                link: '#tasks'
+            });
+        }
+        return { reminders, todaySchedules, userSchedules, userTasks, stats, todayStr, dayOfWeek };
+    }
+
+    function dispatchBrowserNotifications(user, reminders) {
+        if (!('Notification' in window) || Notification.permission !== 'granted' || !reminders.length) return;
+        const sentKey = `cm_notified_${user.id}`;
+        let sent = [];
+        try { sent = JSON.parse(sessionStorage.getItem(sentKey) || '[]'); } catch (e) {}
+        let changed = false;
+        for (const r of reminders) {
+            if (!sent.includes(r.key)) {
+                try {
+                    new Notification(`CampusMate: ${r.title}`, { body: r.message, tag: r.key });
+                    sent.push(r.key);
+                    changed = true;
+                } catch (e) {}
+            }
+        }
+        if (changed) {
+            sessionStorage.setItem(sentKey, JSON.stringify(sent));
+        }
+    }
+
     function renderNavbar(activePage, user) {
         const initial = escapeHtml((user.name || 'M').charAt(0).toUpperCase());
+        const { reminders } = getReminders(user);
+        const notifStatus = getBrowserNotificationStatus();
+        const notifActionBtn = notifStatus.permission === 'default'
+            ? `<button type="button" id="btnEnableBrowserNotif" class="btn btn-cm-primary btn-sm w-100 mt-2"><i class="bi bi-bell-fill me-1"></i> Aktifkan Notifikasi Browser</button>`
+            : (notifStatus.permission === 'granted'
+                ? `<button type="button" id="btnTestBrowserNotif" class="btn btn-outline-primary btn-sm w-100 mt-2"><i class="bi bi-send me-1"></i> Tes Notifikasi Browser</button>`
+                : (notifStatus.permission === 'denied'
+                    ? `<small class="d-block text-danger mt-2">Notifikasi diblokir. Klik ikon pengaturan situs di sebelah URL browser untuk mengizinkan.</small>`
+                    : ''));
+
+        const notifItemsHtml = reminders.length
+            ? reminders.map(r => `
+                <a href="${r.link}" class="dropdown-item py-2 px-3 border-bottom text-wrap">
+                    <div class="d-flex align-items-start gap-2">
+                        <i class="bi ${r.icon} text-${r.type === 'info' ? 'primary' : r.type}"></i>
+                        <div>
+                            <div class="fw-semibold small">${escapeHtml(r.title)}</div>
+                            <div class="text-secondary" style="font-size: 0.78rem;">${escapeHtml(r.message)}</div>
+                        </div>
+                    </div>
+                </a>`).join('')
+            : `<div class="p-3 text-center text-muted small">Tidak ada pengingat mendesak saat ini.</div>`;
+
         return `
         <nav class="navbar navbar-expand-lg navbar-campusmate sticky-top no-print">
             <div class="container-fluid container-lg">
@@ -337,7 +437,38 @@
                     <span class="brand-badge"><i class="bi bi-mortarboard-fill"></i></span>
                     <span>Campus<strong style="color: var(--primary-blue);">Mate</strong></span>
                 </a>
-                <div class="collapse navbar-collapse desktop-nav-links">
+                <div class="d-flex align-items-center gap-2 ms-auto order-lg-2">
+                    <div class="dropdown">
+                        <button class="btn btn-light btn-sm border rounded-pill position-relative px-2 py-1" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" title="Status & Pusat Notifikasi">
+                            <i class="bi bi-bell-fill text-primary"></i>
+                            ${reminders.length ? `<span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" style="font-size: 0.65rem;">${reminders.length}</span>` : ''}
+                        </button>
+                        <div class="dropdown-menu dropdown-menu-end shadow p-0" style="width: 310px; max-width: 90vw;">
+                            <div class="p-3 border-bottom bg-light">
+                                <div class="d-flex justify-content-between align-items-center">
+                                    <strong class="small">Status Notifikasi</strong>
+                                    <span class="badge ${notifStatus.badgeClass}">${notifStatus.label}</span>
+                                </div>
+                                ${notifActionBtn}
+                            </div>
+                            <div style="max-height: 280px; overflow-y: auto;">
+                                ${notifItemsHtml}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="d-none d-lg-flex align-items-center gap-2">
+                        <a href="#profile" class="nav-link ${activePage === 'profile' ? 'active' : ''} d-flex align-items-center gap-2">
+                            <div style="width: 34px; height: 34px; border-radius: 50%; background-color: rgba(37, 99, 235, 0.15); color: var(--primary-blue); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 0.9rem;">
+                                ${initial}
+                            </div>
+                            <span class="d-none d-xl-inline text-dark fw-medium">${escapeHtml(user.name)}</span>
+                        </a>
+                        <button type="button" class="btn btn-outline-danger btn-sm rounded-pill px-3 btn-logout">
+                            <i class="bi bi-box-arrow-right me-1"></i> Keluar
+                        </button>
+                    </div>
+                </div>
+                <div class="collapse navbar-collapse desktop-nav-links order-lg-1">
                     <ul class="navbar-nav me-auto mb-2 mb-lg-0 ms-lg-4">
                         <li class="nav-item">
                             <a class="nav-link ${activePage === 'dashboard' ? 'active' : ''}" href="#dashboard">
@@ -355,17 +486,6 @@
                             </a>
                         </li>
                     </ul>
-                    <div class="d-flex align-items-center gap-3">
-                        <a href="#profile" class="nav-link ${activePage === 'profile' ? 'active' : ''} d-flex align-items-center gap-2">
-                            <div style="width: 34px; height: 34px; border-radius: 50%; background-color: rgba(37, 99, 235, 0.15); color: var(--primary-blue); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 0.9rem;">
-                                ${initial}
-                            </div>
-                            <span class="d-none d-xl-inline text-dark fw-medium">${escapeHtml(user.name)}</span>
-                        </a>
-                        <button type="button" class="btn btn-outline-danger btn-sm rounded-pill px-3 btn-logout">
-                            <i class="bi bi-box-arrow-right me-1"></i> Keluar
-                        </button>
-                    </div>
                 </div>
             </div>
         </nav>`;
@@ -667,56 +787,19 @@
     }
 
     function renderDashboard(user) {
-        const db = getDB();
-        const userSchedules = db.schedules.filter(s => s.user_id === user.id);
-        const userTasks = db.tasks.filter(t => t.user_id === user.id);
-
+        const { reminders, todaySchedules, userSchedules, userTasks, stats, todayStr } = getReminders(user);
         const now = new Date();
-        const todayStr = toLocalDateStr(now);
-        const dayOfWeek = DAYS_ID[now.getDay()];
-
-        const todaySchedules = userSchedules
-            .filter(s => s.day_of_week === dayOfWeek || s.schedule_date === todayStr)
-            .sort((a, b) => a.start_time.localeCompare(b.start_time));
 
         const upcomingTasks = userTasks
             .filter(t => t.status !== 'Selesai')
             .sort((a, b) => new Date(a.deadline) - new Date(b.deadline))
             .slice(0, 5);
 
-        const stats = computeTaskStats(userTasks);
-
         const hour = now.getHours();
         let greeting = 'Selamat Malam';
         if (hour >= 5 && hour < 11) greeting = 'Selamat Pagi';
         else if (hour >= 11 && hour < 15) greeting = 'Selamat Siang';
         else if (hour >= 15 && hour < 18) greeting = 'Selamat Sore';
-
-        const reminders = [];
-        if (todaySchedules.length > 0) {
-            reminders.push({
-                type: 'info',
-                icon: 'bi-info-circle-fill',
-                title: 'Jadwal Kuliah Hari Ini',
-                message: `Kamu memiliki ${todaySchedules.length} perkuliahan hari ini (${dayOfWeek}). Jangan lupa persiapkan materi!`
-            });
-        }
-        if (stats.due_soon > 0) {
-            reminders.push({
-                type: 'warning',
-                icon: 'bi-bell-fill',
-                title: 'Tenggat Waktu Mendekati!',
-                message: `Ada ${stats.due_soon} tugas yang harus diselesaikan dalam waktu kurang dari 48 jam.`
-            });
-        }
-        if (stats.overdue > 0) {
-            reminders.push({
-                type: 'danger',
-                icon: 'bi-exclamation-diamond-fill',
-                title: 'Tugas Terlambat!',
-                message: `Terdapat ${stats.overdue} tugas yang telah melewati tenggat waktu (deadline).`
-            });
-        }
 
         const remindersHtml = reminders.length ? `
             <div class="mb-4 d-flex flex-column gap-2 no-print">
@@ -1493,6 +1576,38 @@
         const btnPrint = document.getElementById('btnPrintReport');
         if (btnPrint) {
             btnPrint.addEventListener('click', () => window.print());
+        }
+
+        const btnEnableNotif = document.getElementById('btnEnableBrowserNotif');
+        if (btnEnableNotif && 'Notification' in window) {
+            btnEnableNotif.addEventListener('click', async () => {
+                const perm = await Notification.requestPermission();
+                if (perm === 'granted') {
+                    new Notification('CampusMate Notifikasi Aktif!', {
+                        body: 'Pengingat jadwal kuliah dan tenggat waktu tugas akan muncul di browser ini.'
+                    });
+                    setFlash('success', 'Notifikasi browser berhasil diaktifkan!');
+                } else {
+                    setFlash('warning', 'Izin notifikasi browser belum diberikan.');
+                }
+                render();
+            });
+        }
+
+        const btnTestNotif = document.getElementById('btnTestBrowserNotif');
+        if (btnTestNotif && 'Notification' in window && Notification.permission === 'granted') {
+            btnTestNotif.addEventListener('click', () => {
+                const { reminders } = getReminders(user);
+                const msg = reminders.length
+                    ? `${reminders[0].title}: ${reminders[0].message}`
+                    : 'Tidak ada tenggat mendesak. Notifikasi CampusMate berjalan normal!';
+                new Notification('Tes Notifikasi CampusMate', { body: msg });
+            });
+        }
+
+        if (user) {
+            const { reminders } = getReminders(user);
+            dispatchBrowserNotifications(user, reminders);
         }
 
         const searchInput = document.getElementById('clientSearchFilter');

@@ -328,6 +328,43 @@
         }
     }
 
+    let swRegistrationPromise = null;
+
+    function registerServiceWorker() {
+        if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+        if (!swRegistrationPromise) {
+            swRegistrationPromise = navigator.serviceWorker
+                .register('./sw.js')
+                .then(() => navigator.serviceWorker.ready)
+                .catch(() => null);
+        }
+        return swRegistrationPromise;
+    }
+
+    async function showNativeNotification(title, options = {}) {
+        if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+        const payload = {
+            icon: './icon-192.png',
+            badge: './icon-192.png',
+            vibrate: [200, 100, 200],
+            data: { url: options.url || './#dashboard' },
+            ...options
+        };
+        try {
+            const reg = await registerServiceWorker();
+            if (reg && typeof reg.showNotification === 'function') {
+                await reg.showNotification(title, payload);
+                return true;
+            }
+        } catch (e) {}
+        try {
+            new Notification(title, payload);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function getBrowserNotificationStatus() {
         if (!('Notification' in window)) {
             return { supported: false, permission: 'unsupported', label: 'Tidak Didukung', badgeClass: 'bg-secondary' };
@@ -351,7 +388,26 @@
             .sort((a, b) => a.start_time.localeCompare(b.start_time));
         const stats = computeTaskStats(userTasks);
 
+        const nowMinutes = now.getHours() * 60 + now.getMinutes();
         const reminders = [];
+
+        for (const s of todaySchedules) {
+            const [hh, mm] = (s.start_time || '').split(':').map(Number);
+            if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
+                const diffMin = (hh * 60 + mm) - nowMinutes;
+                if (diffMin >= 0 && diffMin <= 60) {
+                    reminders.push({
+                        key: `soon_sched_${todayStr}_${s.id}`,
+                        type: 'info',
+                        icon: 'bi-alarm-fill',
+                        title: `Kelas Segera Dimulai (${diffMin} menit lagi)`,
+                        message: `${s.course_name} pukul ${s.start_time.slice(0, 5)} WIB di ${s.room}.`,
+                        link: `#schedules-detail?id=${s.id}`
+                    });
+                }
+            }
+        }
+
         if (todaySchedules.length > 0) {
             reminders.push({
                 key: `sched_${todayStr}_${todaySchedules.length}`,
@@ -385,7 +441,7 @@
         return { reminders, todaySchedules, userSchedules, userTasks, stats, todayStr, dayOfWeek };
     }
 
-    function dispatchBrowserNotifications(user, reminders) {
+    async function dispatchBrowserNotifications(user, reminders) {
         if (!('Notification' in window) || Notification.permission !== 'granted' || !reminders.length) return;
         const sentKey = `cm_notified_${user.id}`;
         let sent = [];
@@ -393,11 +449,15 @@
         let changed = false;
         for (const r of reminders) {
             if (!sent.includes(r.key)) {
-                try {
-                    new Notification(`CampusMate: ${r.title}`, { body: r.message, tag: r.key });
+                const ok = await showNativeNotification(`CampusMate: ${r.title}`, {
+                    body: r.message,
+                    tag: r.key,
+                    url: `./${r.link}`
+                });
+                if (ok) {
                     sent.push(r.key);
                     changed = true;
-                } catch (e) {}
+                }
             }
         }
         if (changed) {
@@ -434,7 +494,7 @@
         <nav class="navbar navbar-expand-lg navbar-campusmate sticky-top no-print">
             <div class="container-fluid container-lg">
                 <a class="navbar-brand" href="#dashboard">
-                    <span class="brand-badge"><i class="bi bi-mortarboard-fill"></i></span>
+                    <img src="./logo-mark.png" alt="CampusMate" style="height: 34px; width: auto;">
                     <span>Campus<strong style="color: var(--primary-blue);">Mate</strong></span>
                 </a>
                 <div class="d-flex align-items-center gap-2 ms-auto order-lg-2">
@@ -526,7 +586,7 @@
         <nav class="navbar navbar-expand-lg navbar-campusmate py-3">
             <div class="container">
                 <a class="navbar-brand" href="#landing">
-                    <span class="brand-badge"><i class="bi bi-mortarboard-fill"></i></span>
+                    <img src="./logo-mark.png" alt="CampusMate" style="height: 36px; width: auto;">
                     <span>Campus<strong style="color: var(--primary-blue);">Mate</strong></span>
                 </a>
                 <div class="d-flex align-items-center gap-2">
@@ -650,9 +710,8 @@
             <div class="row justify-content-center">
                 <div class="col-md-6 col-lg-5">
                     <div class="text-center mb-4">
-                        <a class="navbar-brand justify-content-center mb-2" href="#landing">
-                            <span class="brand-badge"><i class="bi bi-mortarboard-fill"></i></span>
-                            <span class="fs-3">Campus<strong style="color: var(--primary-blue);">Mate</strong></span>
+                        <a class="d-inline-block mb-2 text-decoration-none" href="#landing">
+                            <img src="./logo.png" alt="CampusMate" style="height: 92px; width: auto;">
                         </a>
                         <p class="text-secondary small">Masukkan email dan kata sandi akun akademikmu</p>
                     </div>
@@ -706,9 +765,8 @@
             <div class="row justify-content-center">
                 <div class="col-md-7 col-lg-6">
                     <div class="text-center mb-4">
-                        <a class="navbar-brand justify-content-center mb-2" href="#landing">
-                            <span class="brand-badge"><i class="bi bi-mortarboard-fill"></i></span>
-                            <span class="fs-3">Campus<strong style="color: var(--primary-blue);">Mate</strong></span>
+                        <a class="d-inline-block mb-2 text-decoration-none" href="#landing">
+                            <img src="./logo.png" alt="CampusMate" style="height: 92px; width: auto;">
                         </a>
                         <p class="text-secondary small">Buat akun asisten akademik pribadimu</p>
                     </div>
@@ -1583,12 +1641,13 @@
             btnEnableNotif.addEventListener('click', async () => {
                 const perm = await Notification.requestPermission();
                 if (perm === 'granted') {
-                    new Notification('CampusMate Notifikasi Aktif!', {
-                        body: 'Pengingat jadwal kuliah dan tenggat waktu tugas akan muncul di browser ini.'
+                    await showNativeNotification('CampusMate Notifikasi Aktif!', {
+                        body: 'Pengingat jadwal kuliah dan tenggat waktu tugas akan muncul di perangkat ini.',
+                        tag: 'cm-welcome'
                     });
-                    setFlash('success', 'Notifikasi browser berhasil diaktifkan!');
+                    setFlash('success', 'Notifikasi perangkat berhasil diaktifkan!');
                 } else {
-                    setFlash('warning', 'Izin notifikasi browser belum diberikan.');
+                    setFlash('warning', 'Izin notifikasi belum diberikan. Pastikan tidak diblokir di pengaturan browser/HP.');
                 }
                 render();
             });
@@ -1596,12 +1655,19 @@
 
         const btnTestNotif = document.getElementById('btnTestBrowserNotif');
         if (btnTestNotif && 'Notification' in window && Notification.permission === 'granted') {
-            btnTestNotif.addEventListener('click', () => {
+            btnTestNotif.addEventListener('click', async () => {
                 const { reminders } = getReminders(user);
                 const msg = reminders.length
                     ? `${reminders[0].title}: ${reminders[0].message}`
                     : 'Tidak ada tenggat mendesak. Notifikasi CampusMate berjalan normal!';
-                new Notification('Tes Notifikasi CampusMate', { body: msg });
+                const ok = await showNativeNotification('Tes Notifikasi CampusMate', {
+                    body: msg,
+                    tag: 'cm-test-' + Date.now()
+                });
+                if (!ok) {
+                    setFlash('warning', 'Browser mengizinkan, tetapi sistem menolak menampilkan pop-up. Cek Do Not Disturb / izin notifikasi Chrome di Windows/HP.');
+                    render();
+                }
             });
         }
 
@@ -1958,8 +2024,18 @@
     }
 
     document.addEventListener('DOMContentLoaded', async () => {
+        registerServiceWorker();
         await seedDatabaseIfEmpty();
         window.addEventListener('hashchange', render);
         render();
+
+        // Cek pengingat berkala setiap 60 detik selama aplikasi/tab terbuka
+        setInterval(() => {
+            const activeUser = getCurrentUser();
+            if (activeUser) {
+                const { reminders } = getReminders(activeUser);
+                dispatchBrowserNotifications(activeUser, reminders);
+            }
+        }, 60000);
     });
 })();
